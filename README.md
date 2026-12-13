@@ -205,7 +205,7 @@ SELECT js_create_scalar('function_name', 'function_code');
 ### Parameters
 
 - **function_name**: The name of your custom function (see [Function Naming Rules](#function-naming-rules))
-- **function_code**: JavaScript code that defines your function. Must be in the form `function(args) { /* your code here */ }`
+- **function_code**: JavaScript code that defines your function. Use the form `(function(args) { /* your code here */ })`
 
 ### Example
 
@@ -240,8 +240,8 @@ SELECT js_create_aggregate('function_name', 'init_code', 'step_code', 'final_cod
 
 - **function_name**: The name of your custom aggregate function (see [Function Naming Rules](#function-naming-rules))
 - **init_code**: JavaScript code that initializes variables for the aggregation
-- **step_code**: JavaScript code that processes each row. Must be in the form `function(args) { /* your code here */ }`
-- **final_code**: JavaScript code that computes the final result. Must be in the form `function() { /* your code here */ }`
+- **step_code**: JavaScript code that processes each row. Use the form `(function(args) { /* your code here */ })`
+- **final_code**: JavaScript code that computes the final result. Use the form `(function() { /* your code here */ })`
 
 ### Example
 
@@ -286,10 +286,10 @@ SELECT js_create_window('function_name', 'init_code', 'step_code', 'final_code',
 
 - **function_name**: The name of your custom window function (see [Function Naming Rules](#function-naming-rules))
 - **init_code**: JavaScript code that initializes variables
-- **step_code**: JavaScript code that processes each row. Must be in the form `function(args) { /* your code here */ }`
-- **final_code**: JavaScript code that computes the final result. Must be in the form `function() { /* your code here */ }`
-- **value_code**: JavaScript code that returns the current value. Must be in the form `function() { /* your code here */ }`
-- **inverse_code**: JavaScript code that removes a row from the current window. Must be in the form `function(args) { /* your code here */ }`
+- **step_code**: JavaScript code that processes each row. Use the form `(function(args) { /* your code here */ })`
+- **final_code**: JavaScript code that computes the final result. Use the form `(function() { /* your code here */ })`
+- **value_code**: JavaScript code that returns the current value. Use the form `(function() { /* your code here */ })`
+- **inverse_code**: JavaScript code that removes a row from the current window. Use the form `(function(args) { /* your code here */ })`
 
 ### Example
 
@@ -345,17 +345,15 @@ SELECT js_create_collation('collation_name', 'collation_function');
 ```sql
 -- Create a case-insensitive natural sort collation
 SELECT js_create_collation('natural_nocase', '(function(a, b) {
-  // Extract numbers for natural comparison
+  // The captured digit strings are at odd indexes
   const splitA = a.toLowerCase().split(/(\d+)/);
   const splitB = b.toLowerCase().split(/(\d+)/);
   
   for (let i = 0; i < Math.min(splitA.length, splitB.length); i++) {
-    if (splitA[i] !== splitB[i]) {
-      if (!isNaN(splitA[i]) && !isNaN(splitB[i])) {
-        return parseInt(splitA[i]) - parseInt(splitB[i]);
-      }
-      return splitA[i].localeCompare(splitB[i]);
-    }
+    const x = i % 2 === 1 ? BigInt(splitA[i]) : splitA[i];
+    const y = i % 2 === 1 ? BigInt(splitB[i]) : splitB[i];
+    if (x < y) return -1;
+    if (x > y) return 1;
   }
   return splitA.length - splitB.length;
 })');
@@ -503,35 +501,23 @@ SELECT department, stddev(salary) FROM employees GROUP BY department;
 ### Example 3: Custom Window Function
 
 ```sql
--- Create a window function to calculate percentile within a window
+-- Create a window function to calculate percentile rank
 SELECT js_create_window('percentile_rank',
-  'values = [];',
-  
-  '(function(args) {
-    values.push(args[0]);
-  })',
-  
+  'total = 0; preceding = 0;',
+  '(function(args) { total++; })',
+  '(function() { })',
   '(function() {
-    values.sort((a, b) => a - b);
+    return total > 1 ? (preceding / (total - 1)) * 100 : 0;
   })',
-  
-  '(function() {
-    const current = values[values.length - 1];
-    const rank = values.indexOf(current);
-    return (rank / (values.length - 1)) * 100;
-  })',
-  
-  '(function(args) {
-    const index = values.indexOf(args[0]);
-    if (index !== -1) {
-      values.splice(index, 1);
-    }
-  })'
+  '(function(args) { preceding++; })'
 );
 
--- Use it in a query
-SELECT name, score, 
-       percentile_rank(score) OVER (ORDER BY score) 
+-- The RANGE frame starts with all rows and removes tied scores together,
+-- so the inverse function counts the rows with lower scores.
+SELECT name, score,
+       percentile_rank(score) OVER (
+         ORDER BY score RANGE BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING
+       )
 FROM exam_results;
 ```
 
